@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>无限画布 · 数据迁移</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px 20px 64px; font: 15px/1.7 "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; background: #0f1115; color: #e7e8ea; }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p.lead { color: #9aa0a8; margin: 0 0 22px; }
+  code { background: #1c2129; padding: 2px 6px; border-radius: 5px; word-break: break-all; }
+  .card { background: #161a20; border: 1px solid #262c36; border-radius: 12px; padding: 18px 18px 16px; margin: 0 0 16px; }
+  .card h2 { font-size: 16px; margin: 0 0 6px; }
+  .card p { margin: 0 0 12px; color: #b3b8c0; font-size: 13.5px; }
+  button { font: inherit; color: #0f1115; background: #e7e8ea; border: 0; border-radius: 8px; padding: 9px 16px; cursor: pointer; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.ghost { color: #e7e8ea; background: #232a34; }
+  input[type=file] { color: #cfd3d9; font: inherit; font-size: 13px; max-width: 100%; }
+  pre#log { margin: 18px 0 0; padding: 14px 16px; background: #0b0e12; border: 1px solid #222831; border-radius: 10px; white-space: pre-wrap; word-break: break-all; min-height: 80px; font: 12.5px/1.6 ui-monospace, Consolas, monospace; color: #8fd6a4; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>无限画布 · 数据迁移</h1>
+  <p class="lead">当前源：<code id="origin"></code> ｜ 浏览器按“协议 + 主机 + 端口”隔离数据，本页用于把 HTTP 源的全部本地数据搬到 HTTPS 源。</p>
+
+  <div class="card">
+    <h2>① 在 HTTP 页面：导出备份</h2>
+    <p>用 <code>http://192.168.0.134:8787/ic-migrate.html</code> 打开本页（这是旧数据所在的源），点击导出，会下载一个 JSON 备份文件（包含 localStorage、全部 IndexedDB 数据库：渠道配置、资产、画布、创作会话记录、图片 Blob 等）。</p>
+    <button id="btnExport">导出备份文件</button>
+  </div>
+
+  <div class="card">
+    <h2>② 在 HTTPS 页面：导入备份</h2>
+    <p>用 <code>https://192.168.0.134:8787/ic-migrate.html</code> 打开本页（首次需点“高级 → 继续前往”放行自签证书），选择刚才下载的备份文件并导入。导入会覆盖当前（HTTPS）源的本地数据，随后自动跳回工作台。</p>
+    <div class="row">
+      <input type="file" id="file" accept=".json,application/json">
+      <button id="btnImport" disabled>导入并进入工作台</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>③ 一键上传到 134（自动迁移到 8789 CLI 工作台）</h2>
+    <p>在旧数据所在的 8787 页面点击下面的按钮：会把同一份备份直接上传到 134 的 <code>/opt/infinite-canvas-local/incoming/</code>，由服务器端转换成 8789 CLI 工作区的数据。</p>
+    <button id="btnUpload">导出并上传到 134</button>
+  </div>
+  <p class="lead" style="margin-top:18px;font-size:12.5px">提示：备份文件里含你的 API Key 与全部素材，请勿发给他人；迁移完成后可删除该文件。</p>
+  <pre id="log">就绪。</pre>
+</main>
+<script>
+(() => {
+  'use strict';
+  const APP = 'infinite-canvas-migrate-v1';
+  const TYPED = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+  const logEl = document.getElementById('log');
+  const originEl = document.getElementById('origin');
+  originEl.textContent = location.origin;
+  let lastExportSummary = '';
+  function log(s) { const t = new Date().toLocaleTimeString(); logEl.textContent = (logEl.textContent === '就绪。' ? '' : logEl.textContent + '\n') + '[' + t + '] ' + s; }
+
+  function abToB64(buf) {
+    const bytes = new Uint8Array(buf); let bin = ''; const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    return btoa(bin);
+  }
+  function b64ToBuf(b64) {
+    const bin = atob(b64); const len = bin.length; const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+  async function enc(v) {
+    if (v === null) return { t: 'null' };
+    const ty = typeof v;
+    if (ty === 'undefined') return { t: 'u' };
+    if (ty === 'string' || ty === 'boolean') return { t: 'p', v };
+    if (ty === 'number') {
+      if (Number.isNaN(v)) return { t: 'n', v: 'NaN' };
+      if (v === Infinity) return { t: 'n', v: 'Infinity' };
+      if (v === -Infinity) return { t: 'n', v: '-Infinity' };
+      if (Object.is(v, -0)) return { t: 'n', v: '-0' };
+      return { t: 'n', v };
+    }
+    if (ty === 'bigint') return { t: 'bi', v: v.toString() };
+    if (ty === 'function' || ty === 'symbol') return { t: 'u' };
+    if (v instanceof Blob) {
+      const b = abToB64(await v.arrayBuffer());
+      if (typeof File !== 'undefined' && v instanceof File) return { t: 'file', name: v.name, type: v.type, lastModified: v.lastModified, b };
+      return { t: 'blob', type: v.type, b };
+    }
+    if (v instanceof ArrayBuffer) return { t: 'ab', b: abToB64(v) };
+    if (ArrayBuffer.isView(v)) {
+      const ctor = v.constructor.name;
+      const buf = v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+      return { t: 'ta', ctor, b: abToB64(buf) };
+    }
+    if (v instanceof Date) return { t: 'date', v: v.getTime() };
+    if (Array.isArray(v)) { const a = new Array(v.length); for (let i = 0; i < v.length; i++) a[i] = await enc(v[i]); return { t: 'arr', v: a }; }
+    if (v instanceof Map) { const e = []; for (const [k, val] of v) e.push([await enc(k), await enc(val)]); return { t: 'map', v: e }; }
+    if (v instanceof Set) { const a = []; for (const x of v) a.push(await enc(x)); return { t: 'set', v: a }; }
+    if (v instanceof RegExp) return { t: 're', src: v.source, flags: v.flags };
+    const o = {};
+    for (const k of Object.keys(v)) { try { o[k] = await enc(v[k]); } catch (err) { o[k] = { t: 'u' }; } }
+    return { t: 'obj', v: o };
+  }
+  async function dec(e) {
+    if (!e || typeof e !== 'object') return e;
+    switch (e.t) {
+      case 'null': return null;
+      case 'u': return undefined;
+      case 'p': return e.v;
+      case 'n': return e.v === 'NaN' ? NaN : e.v === 'Infinity' ? Infinity : e.v === '-Infinity' ? -Infinity : e.v === '-0' ? -0 : e.v;
+      case 'bi': return BigInt(e.v);
+      case 'blob': return new Blob([b64ToBuf(e.b)], { type: e.type || '' });
+      case 'file': return new File([b64ToBuf(e.b)], e.name, { type: e.type || '', lastModified: e.lastModified || Date.now() });
+      case 'ab': return b64ToBuf(e.b);
+      case 'ta': { const C = TYPED[e.ctor]; if (!C) throw new Error('不支持的 TypedArray: ' + e.ctor); return new C(b64ToBuf(e.b)); }
+      case 'date': return new Date(e.v);
+      case 'arr': { const r = []; for (const x of e.v) r.push(await dec(x)); return r; }
+      case 'map': { const m = new Map(); for (const [k, v] of e.v) m.set(await dec(k), await dec(v)); return m; }
+      case 'set': { const s = new Set(); for (const x of e.v) s.add(await dec(x)); return s; }
+      case 're': return new RegExp(e.src, e.flags);
+      case 'obj': { const o = {}; for (const k of Object.keys(e.v)) o[k] = await dec(e.v[k]); return o; }
+      default: throw new Error('未知的编码标签: ' + e.t);
+    }
+  }
+  function openDb(name, version) {
+    return new Promise((res, rej) => {
+      let req;
+      try { req = version !== undefined ? indexedDB.open(name, version) : indexedDB.open(name); } catch (err) { rej(err); return; }
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error || new Error('打开失败: ' + name));
+      req.onblocked = () => rej(new Error('数据库被占用: ' + name));
+    });
+  }
+  function txDone(tx) { return new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error || new Error('事务失败')); tx.onabort = () => rej(tx.error || new Error('事务中止')); }); }
+
+  async function collect() {
+    const ls = {};
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); ls[k] = localStorage.getItem(k); }
+    const list = indexedDB.databases ? await indexedDB.databases() : [];
+    const databases = {};
+    for (const info of list) {
+      if (!info || !info.name) continue;
+      const db = await openDb(info.name);
+      const def = { version: db.version, stores: {} };
+      for (const sn of Array.from(db.objectStoreNames)) {
+        const tx = db.transaction(sn, 'readonly');
+        const st = tx.objectStore(sn);
+        const sd = { keyPath: st.keyPath, autoIncrement: st.autoIncrement, indexes: [], records: [] };
+        for (const ix of Array.from(st.indexNames)) { const idx = st.index(ix); sd.indexes.push({ name: ix, keyPath: idx.keyPath, unique: idx.unique, multiEntry: idx.multiEntry }); }
+        const pending = [];
+        await new Promise((res, rej) => {
+          const req = st.openCursor();
+          req.onerror = () => rej(req.error);
+          req.onsuccess = () => {
+            const c = req.result;
+            if (!c) { res(); return; }
+            const key = c.key, value = c.value;
+            pending.push(enc(value).then((e2) => sd.records.push([key, e2])).catch((err) => { console.error('encode fail', info.name, sn, key, err); pending.push(Promise.reject(err)); }));
+            c.continue();
+          };
+        });
+        await Promise.all(pending);
+        await Promise.all(pending).catch(() => {});
+        try { await txDone(tx); } catch (e) { /* readonly tx may already be complete */ }
+        def.stores[sn] = sd;
+      }
+      db.close();
+      databases[info.name] = def;
+    }
+    return { app: APP, v: 1, origin: location.origin, exportedAt: new Date().toISOString(), localStorage: ls, databases };
+  }
+
+  function openDbForRestore(name, def, version) {
+    return new Promise((res, rej) => {
+      const req = indexedDB.open(name, version);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        for (const [sn, sd] of Object.entries(def.stores)) {
+          let st;
+          if (!db.objectStoreNames.contains(sn)) {
+            const opt = { autoIncrement: !!sd.autoIncrement };
+            if (sd.keyPath !== null && sd.keyPath !== undefined) opt.keyPath = sd.keyPath;
+            st = db.createObjectStore(sn, opt);
+          } else { try { st = req.transaction.objectStore(sn); } catch (e) { st = null; } }
+          if (st) for (const ix of sd.indexes || []) { if (!st.indexNames.contains(ix.name)) { try { st.createIndex(ix.name, ix.keyPath, { unique: !!ix.unique, multiEntry: !!ix.multiEntry }); } catch (e) {} } }
+        }
+      };
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error || new Error('创建失败: ' + name));
+      req.onblocked = () => rej(new Error('数据库被占用: ' + name));
+    });
+  }
+
+  async function restore(backup) {
+    if (!backup || backup.app !== APP) throw new Error('不是有效的无限画布迁移备份文件');
+    localStorage.clear();
+    for (const [k, v] of Object.entries(backup.localStorage || {})) localStorage.setItem(k, v);
+    const existing = (indexedDB.databases ? await indexedDB.databases() : []).filter((d) => d && d.name);
+    for (const [name, def] of Object.entries(backup.databases || {})) {
+      let db;
+      const ex = existing.find((d) => d.name === name);
+      if (!ex) { db = await openDbForRestore(name, def, def.version || 1); }
+      else {
+        db = await openDb(name);
+        const missing = Object.keys(def.stores).filter((sn) => !db.objectStoreNames.contains(sn));
+        if (missing.length) { const next = Math.max(def.version || 1, db.version) + 1; db.close(); db = await openDbForRestore(name, def, next); }
+      }
+      for (const [sn, sd] of Object.entries(def.stores)) {
+        if (!db.objectStoreNames.contains(sn)) continue;
+        const decoded = [];
+        for (const [key, e2] of sd.records) decoded.push([key, await dec(e2)]);
+        const tx = db.transaction(sn, 'readwrite');
+        const st = tx.objectStore(sn);
+        st.clear();
+        for (const [key, val] of decoded) {
+          try { if (st.keyPath === null || st.keyPath === undefined) st.put(val, key); else st.put(val); }
+          catch (err) { console.error('put fail', name, sn, key, err); }
+        }
+        await txDone(tx);
+      }
+      db.close();
+    }
+  }
+
+  const btnExport = document.getElementById('btnExport');
+  const btnImport = document.getElementById('btnImport');
+  const fileInput = document.getElementById('file');
+
+  btnExport.onclick = async () => {
+    btnExport.disabled = true;
+    try {
+      log('正在收集 localStorage 与全部 IndexedDB…');
+      const backup = await collect();
+      const json = JSON.stringify(backup);
+      lastExportSummary = `源 ${location.origin}｜数据库 ${Object.keys(backup.databases).length} 个｜localStorage ${Object.keys(backup.localStorage).length} 项｜约 ${(json.length / 1048576).toFixed(2)} MB`;
+      log('收集完成：' + lastExportSummary);
+      const blob = new Blob([json], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'infinite-canvas-backup-' + location.protocol.replace(':', '') + '-' + Date.now() + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      log('已触发下载：' + a.download);
+    } catch (err) { log('导出失败：' + (err && err.stack || err)); }
+    finally { btnExport.disabled = false; }
+  };
+
+  fileInput.onchange = () => { btnImport.disabled = !fileInput.files || !fileInput.files[0]; };
+
+  btnImport.onclick = async () => {
+    const f = fileInput.files && fileInput.files[0];
+    if (!f) return;
+    btnImport.disabled = true;
+    try {
+      log('读取备份文件（' + (f.size / 1048576).toFixed(2) + ' MB）…');
+      const text = await f.text();
+      const backup = JSON.parse(text);
+      if (!backup || backup.app !== APP) throw new Error('不是有效的无限画布迁移备份文件');
+      const dbs = Object.keys(backup.databases || {}).length, ks = Object.keys(backup.localStorage || {}).length;
+      if (!confirm('将把备份（' + dbs + ' 个数据库、' + ks + ' 项本地存储）写入当前源 ' + location.origin + ' 并覆盖同名数据。继续？')) { btnImport.disabled = false; return; }
+      log('正在导入到 ' + location.origin + ' …');
+      await restore(backup);
+      log('导入完成。1.5 秒后进入工作台…');
+      setTimeout(() => { location.href = '/'; }, 1500);
+    } catch (err) { log('导入失败：' + (err && err.stack || err)); btnImport.disabled = false; }
+  };
+
+  const UPLOAD_TOKEN = '__UPLOAD_TOKEN__';
+  const btnUpload = document.getElementById('btnUpload');
+  btnUpload.onclick = async () => {
+    btnUpload.disabled = true;
+    try {
+      log('正在收集…');
+      const backup = await collect();
+      const json = JSON.stringify(backup);
+      log('上传中（' + (json.length / 1048576).toFixed(2) + ' MB）…');
+      const r = await fetch('/ic-upload', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Migrate-Token': UPLOAD_TOKEN }, body: json });
+      const text = await r.text();
+      log('上传结果：' + r.status + ' ' + text);
+    } catch (err) { log('上传失败：' + (err && err.stack || err)); }
+    finally { btnUpload.disabled = false; }
+  };
+  window.__icCollect = collect;
+  window.__icRestore = restore;
+  window.__icApp = APP;
+})();
+</script>
+</body>
+</html>
