@@ -285,8 +285,8 @@ export function normalizePluginImages(result: unknown): string[] {
             if (item && typeof item === "object") {
                 const record = item as Record<string, unknown>;
                 if (typeof record.dataUrl === "string") return record.dataUrl;
-                if (typeof record.url === "string") return record.url;
                 if (typeof record.b64_json === "string") return `data:image/png;base64,${record.b64_json}`;
+                if (typeof record.url === "string") return record.url;
             }
             return "";
         })

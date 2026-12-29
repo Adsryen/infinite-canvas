@@ -65,9 +65,7 @@ if (quality) {
 if (background) {
     fields.background = background;
 }
-if (!model.includes("gpt-image")) {
-    fields.response_format = "b64_json";
-}
+fields.response_format = "b64_json";
 let data;
 if (images.length) {
     const form = new FormData();
