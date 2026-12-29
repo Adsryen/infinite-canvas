@@ -1,0 +1,63 @@
+services:
+  app-http:
+    image: infinite-canvas-web:1.1.0-pluginfix
+    container_name: ic-http
+    restart: unless-stopped
+  app-https:
+    image: infinite-canvas-web:1.1.0-https4
+    container_name: ic-https
+    restart: unless-stopped
+  mux:
+    image: nginx:1.27-alpine
+    container_name: ic-mux
+    restart: unless-stopped
+    depends_on:
+      - app-http
+      - app-https
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./mux/nginx.conf:/etc/nginx/nginx.conf:ro
+
+  local:
+    image: node:24-bookworm-slim
+    container_name: ic-local
+    restart: unless-stopped
+    working_dir: /app
+    environment:
+      NPM_CONFIG_UPDATE_NOTIFIER: "false"
+    volumes:
+      - /opt/infinite-canvas-local/data:/data
+      - /opt/infinite-canvas-local/npm:/root/.npm
+    command: ["sh","-c","npx -y @basketikun/infinite-canvas@latest serve --data-dir /data --port 17371"]
+    ports:
+      - "8789:8789"
+  local-proxy:
+    image: nginx:1.27-alpine
+    container_name: ic-local-proxy
+    restart: unless-stopped
+    network_mode: "service:local"
+    depends_on:
+      - local
+    volumes:
+      - /opt/infinite-canvas-local/proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /opt/infinite-canvas-web/https-stage/server.crt:/etc/nginx/certs/server.crt:ro
+      - /opt/infinite-canvas-web/https-stage/server.key:/etc/nginx/certs/server.key:ro
+
+  local-auth:
+    image: node:24-bookworm-slim
+    container_name: ic-local-auth
+    restart: unless-stopped
+    network_mode: "service:local"
+    depends_on:
+      - local
+    environment:
+      AUTH_USER: "ryen"
+      AUTH_PASS: "${AUTH_PASS}"
+      AUTH_SECRET: "${AUTH_SECRET}"
+      AUTH_PORT: "18080"
+      UPLOAD_TOKEN: "${UPLOAD_TOKEN}"
+    volumes:
+      - /opt/infinite-canvas-local/auth/server.js:/app/server.js:ro
+      - /opt/infinite-canvas-local/incoming:/incoming
+    command: ["node", "/app/server.js"]
