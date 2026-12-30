@@ -30,6 +30,17 @@
     setTimeout(function () { d.remove(); }, 2600);
   }
   function closeModal() { var m = document.getElementById('ic-folder-modal'); if (m) m.remove(); }
+  function newId(len) {
+    var s = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-';
+    var out = '';
+    for (var i = 0; i < (len || 21); i++) out += s.charAt(Math.floor(Math.random() * s.length));
+    return out;
+  }
+  function addFolder(lib, name, now) {
+    var folder = { id: 'folder-' + newId(10), name: name, parentId: null, createdAt: now, updatedAt: now };
+    lib.state.folders = (lib.state.folders || []).concat([folder]);
+    return folder;
+  }
 
   function proceed(btn, preIds, folderId, newName) {
     skip = true;
@@ -43,15 +54,10 @@
         if (fresh) {
           clearInterval(timer);
           var now = new Date().toISOString();
-          if (newName) {
-            var folder = { id: 'folder-' + Math.random().toString(36).slice(2, 12), name: newName, parentId: null, createdAt: now, updatedAt: now };
-            lib.state.folders = (lib.state.folders || []).concat([folder]);
-            fresh.folderId = folder.id;
-          } else {
-            fresh.folderId = folderId;
-          }
+          var label;
+          if (newName) { fresh.folderId = addFolder(lib, newName, now).id; label = newName; }
+          else { fresh.folderId = folderId; label = folderPath(lib.state.folders || [], fresh.folderId); }
           fresh.updatedAt = now;
-          var label = newName || folderPath(lib.state.folders || [], fresh.folderId);
           putState(lib).then(function () {
             toast('已保存到「' + label + '」', true);
             setTimeout(function () { location.reload(); }, 700);
@@ -64,53 +70,78 @@
     }, 300);
   }
 
-  function buildModal(lib, btn, preIds) {
+  function moveExisting(assetId, folderId, newName) {
+    getState().then(function (lib) {
+      var assets = (lib.state && lib.state.assets) || [];
+      var asset = null;
+      for (var i = 0; i < assets.length; i++) if (assets[i].id === assetId) { asset = assets[i]; break; }
+      if (!asset) { toast('这条资产已不在资产库中', false); return; }
+      var now = new Date().toISOString();
+      var label;
+      if (newName) { asset.folderId = addFolder(lib, newName, now).id; label = newName; }
+      else { asset.folderId = folderId; label = folderPath(lib.state.folders || [], folderId); }
+      asset.updatedAt = now;
+      putState(lib).then(function () {
+        toast('已移动到「' + label + '」', true);
+        setTimeout(function () { location.reload(); }, 700);
+      }).catch(function (e) { toast('移动失败：' + e.message, false); });
+    }).catch(function (e) { toast('读取资产库失败：' + e.message, false); });
+  }
+
+  function copyExisting(assetId, folderId, newName) {
+    getState().then(function (lib) {
+      var assets = (lib.state && lib.state.assets) || [];
+      var asset = null;
+      for (var i = 0; i < assets.length; i++) if (assets[i].id === assetId) { asset = assets[i]; break; }
+      if (!asset) { toast('这条资产已不在资产库中', false); return; }
+      var now = new Date().toISOString();
+      var copy = JSON.parse(JSON.stringify(asset));
+      copy.id = newId(21);
+      copy.createdAt = now;
+      copy.updatedAt = now;
+      var label;
+      if (newName) { copy.folderId = addFolder(lib, newName, now).id; label = newName; }
+      else { copy.folderId = folderId; label = folderPath(lib.state.folders || [], folderId); }
+      lib.state.assets.unshift(copy);
+      putState(lib).then(function () {
+        toast('已再保存一份到「' + label + '」', true);
+        setTimeout(function () { location.reload(); }, 700);
+      }).catch(function (e) { toast('保存失败：' + e.message, false); });
+    }).catch(function (e) { toast('读取资产库失败：' + e.message, false); });
+  }
+
+  function makeRow(label, onClick) {
+    var b = document.createElement('button');
+    b.type = 'button'; b.textContent = label;
+    b.style.cssText = 'text-align:left;width:100%;padding:9px 12px;border-radius:8px;border:1px solid #2c3440;background:#1b212a;color:#dfe3e8;font:inherit;cursor:pointer;';
+    b.onmouseenter = function () { b.style.borderColor = '#5b6b85'; };
+    b.onmouseleave = function () { b.style.borderColor = '#2c3440'; };
+    b.onclick = onClick;
+    return b;
+  }
+
+  function showDialog(title, note, rows, buildExtra) {
     closeModal();
-    var folders = (lib.state && lib.state.folders) || [];
     var overlay = document.createElement('div');
     overlay.id = 'ic-folder-modal';
     overlay.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:20px;';
     var card = document.createElement('div');
     card.style.cssText = 'width:min(92vw,380px);max-height:70vh;overflow:auto;background:#161a20;border:1px solid #2b323d;border-radius:14px;padding:18px;color:#e7e8ea;font:14px/1.6 "Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;box-shadow:0 24px 64px rgba(0,0,0,.5);';
     var h = document.createElement('div');
-    h.textContent = '保存到哪个资产文件夹？';
-    h.style.cssText = 'font-size:15px;font-weight:700;margin-bottom:12px;';
+    h.textContent = title;
+    h.style.cssText = 'font-size:15px;font-weight:700;margin-bottom:' + (note ? '6px;' : '12px;');
     card.appendChild(h);
+    if (note) {
+      var p = document.createElement('div');
+      p.textContent = note;
+      p.style.cssText = 'font-size:12px;color:#8b93a1;margin-bottom:12px;line-height:1.5;';
+      card.appendChild(p);
+    }
     var list = document.createElement('div');
     list.style.cssText = 'display:flex;flex-direction:column;gap:6px;';
-    function makeRow(label, onClick) {
-      var b = document.createElement('button');
-      b.type = 'button'; b.textContent = label;
-      b.style.cssText = 'text-align:left;width:100%;padding:9px 12px;border-radius:8px;border:1px solid #2c3440;background:#1b212a;color:#dfe3e8;font:inherit;cursor:pointer;';
-      b.onmouseenter = function () { b.style.borderColor = '#5b6b85'; };
-      b.onmouseleave = function () { b.style.borderColor = '#2c3440'; };
-      b.onclick = onClick;
-      return b;
-    }
-    list.appendChild(makeRow('默认素材', function () { closeModal(); proceed(btn, preIds, DEFAULT, null); }));
-    folders.forEach(function (f) {
-      list.appendChild(makeRow(folderPath(folders, f.id), function () { closeModal(); proceed(btn, preIds, f.id, null); }));
-    });
+    (rows || []).forEach(function (r) { list.appendChild(makeRow(r[0], r[1])); });
     card.appendChild(list);
-    var sep = document.createElement('div');
-    sep.textContent = '或新建文件夹';
-    sep.style.cssText = 'margin:14px 0 6px;color:#8b93a1;font-size:12px;';
-    card.appendChild(sep);
-    var row = document.createElement('div');
-    row.style.cssText = 'display:flex;gap:8px;';
-    var inp = document.createElement('input');
-    inp.type = 'text'; inp.placeholder = '文件夹名称';
-    inp.style.cssText = 'flex:1;min-width:0;height:36px;border-radius:8px;border:1px solid #2c3440;background:#0f1319;color:#e7e8ea;padding:0 10px;font:inherit;outline:none;';
-    var okBtn = document.createElement('button');
-    okBtn.type = 'button'; okBtn.textContent = '新建并保存';
-    okBtn.style.cssText = 'height:36px;padding:0 12px;border-radius:8px;border:0;background:#e7e8ea;color:#101318;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;';
-    okBtn.onclick = function () {
-      var name = inp.value.trim();
-      if (!name) { inp.focus(); return; }
-      closeModal();
-      proceed(btn, preIds, null, name);
-    };
-    row.appendChild(inp); row.appendChild(okBtn); card.appendChild(row);
+    if (buildExtra) buildExtra(card);
     var cancel = document.createElement('button');
     cancel.type = 'button'; cancel.textContent = '取消';
     cancel.style.cssText = 'margin-top:12px;width:100%;height:34px;border-radius:8px;border:1px solid #2c3440;background:transparent;color:#9aa0a8;font:inherit;cursor:pointer;';
@@ -118,7 +149,53 @@
     overlay.appendChild(card);
     overlay.addEventListener('click', function (e) { if (e.target === overlay) closeModal(); });
     document.body.appendChild(overlay);
-    inp.focus();
+    return card;
+  }
+
+  function buildFolderPicker(lib, title, onPick) {
+    var folders = (lib.state && lib.state.folders) || [];
+    var rows = [['默认素材', function () { closeModal(); onPick(DEFAULT, null); }]];
+    folders.forEach(function (f) {
+      rows.push([folderPath(folders, f.id), function () { closeModal(); onPick(f.id, null); }]);
+    });
+    var card = showDialog(title, null, rows, function (card) {
+      var sep = document.createElement('div');
+      sep.textContent = '或新建文件夹';
+      sep.style.cssText = 'margin:14px 0 6px;color:#8b93a1;font-size:12px;';
+      card.appendChild(sep);
+      var row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;';
+      var inp = document.createElement('input');
+      inp.type = 'text'; inp.placeholder = '文件夹名称';
+      inp.style.cssText = 'flex:1;min-width:0;height:36px;border-radius:8px;border:1px solid #2c3440;background:#0f1319;color:#e7e8ea;padding:0 10px;font:inherit;outline:none;';
+      var okBtn = document.createElement('button');
+      okBtn.type = 'button'; okBtn.textContent = '新建并保存';
+      okBtn.style.cssText = 'height:36px;padding:0 12px;border-radius:8px;border:0;background:#e7e8ea;color:#101318;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap;';
+      okBtn.onclick = function () {
+        var name = inp.value.trim();
+        if (!name) { inp.focus(); return; }
+        closeModal();
+        onPick(null, name);
+      };
+      row.appendChild(inp); row.appendChild(okBtn); card.appendChild(row);
+      setTimeout(function () { inp.focus(); }, 0);
+    });
+    return card;
+  }
+
+  function buildDupDialog(lib, dup, btn, preIds) {
+    var folders = (lib.state && lib.state.folders) || [];
+    var path = folderPath(folders, dup.folderId);
+    showDialog('这张图已经在资产库中', '位置：' + path + '。查重依据是 storageKey 完全相同，也就是同一张存储图片。', [
+      ['更换文件夹（移动已有资产）…', function () {
+        closeModal();
+        buildFolderPicker(lib, '把这张资产移动到哪个文件夹？', function (fid, name) { moveExisting(dup.id, fid, name); });
+      }],
+      ['再保存一份到其他文件夹…', function () {
+        closeModal();
+        buildFolderPicker(lib, '再保存一份到哪个文件夹？', function (fid, name) { copyExisting(dup.id, fid, name); });
+      }]
+    ]);
   }
 
   function getClickedImageKey(btn) {
@@ -150,13 +227,13 @@
           if (assets[i].data && assets[i].data.storageKey === imageKey) { dup = assets[i]; break; }
         }
         if (dup) {
-          toast('这张图已经在资产库中（' + folderPath(lib.state.folders || [], dup.folderId) + '），无需重复添加', 'warn');
+          buildDupDialog(lib, dup, btn, assets.reduce(function (m, a) { m[a.id] = true; return m; }, {}));
           return;
         }
       }
       var preIds = {};
       assets.forEach(function (a) { preIds[a.id] = true; });
-      buildModal(lib, btn, preIds);
+      buildFolderPicker(lib, '保存到哪个资产文件夹？', function (folderId, newName) { proceed(btn, preIds, folderId, newName); });
     }).catch(function (err) { toast('读取资产库失败：' + err.message, false); });
   }, true);
 })();
